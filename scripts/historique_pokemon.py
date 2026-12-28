@@ -209,7 +209,7 @@ def prix_magasin(nom, html, sortie):
 
 def dates_groupes(groupes):
     """Date de chaque extension, corrigée : une date de plus d'un an postérieure à la médiane des 10 extensions créées juste après
-    (numéros plus grands) est celle d'une mise à jour, pas d'une sortie ; on prend alors la plus ancienne des 5 suivantes."""
+    (numéros plus grands) est celle d'une mise à jour, pas d'une sortie ; on prend alors cette médiane."""
     P = sorted((g for g in groupes if re.fullmatch(r'\d{4}-\d{2}-\d{2}', (g.get('publishedOn') or '')[:10])), key=lambda g: g['groupId'])
     D = {g['groupId']: g['publishedOn'][:10] for g in P}
     for i in range(len(P) - 1, -1, -1):
@@ -218,7 +218,7 @@ def dates_groupes(groupes):
             continue
         med = dt.date.fromisoformat(suiv[len(suiv) // 2])
         if dt.date.fromisoformat(D[P[i]['groupId']]) > med + dt.timedelta(days=365):
-            D[P[i]['groupId']] = sorted(D[g['groupId']] for g in P[i + 1:i + 6])[0]
+            D[P[i]['groupId']] = med.isoformat()  # médiane des 10 suivantes : une seule voisine mal datée ne la fausse pas
     return D
 
 
