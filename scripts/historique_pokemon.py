@@ -49,6 +49,9 @@ def get(url, **kw):
             r = requests.get(url, headers=UA, timeout=120, **kw)
             if r.status_code == 404:
                 return None
+            if r.status_code == 429 and essai < 3:  # trop de demandes : TCGCSV demande d'attendre
+                time.sleep(30 * (essai + 1))
+                continue
             r.raise_for_status()
             return r
         except requests.RequestException as e:
@@ -375,17 +378,27 @@ def main():
         if s and s >= DEBUT.isoformat() and s not in H['dates'] and pid not in L:
             a_faire.setdefault(s, set()).add(pid)
     print(f'{len(a_faire)} dates de sortie à relever')
-    for s, ids in sorted(a_faire.items()):
-        date, P = prix_archive(dt.date.fromisoformat(s), ids)
+    # au plus 12 archives par passage, espacées : TCGCSV refuse les rafales (429) ; le reste au passage suivant
+    for s, ids in sorted(a_faire.items())[:12]:
+        try:
+            date, P = prix_archive(dt.date.fromisoformat(s), ids)
+        except requests.RequestException as e:
+            print(f'  {s} : archive refusée ({e}), au prochain passage')
+            break
         for pid in ids:
             if date and pid in P:
                 L[pid] = [date, P[pid]]
+        time.sleep(3)
     H['lancement'] = L
     # prix en magasin à la sortie (estimé), point de départ de la courbe sur le site
     H['magasin'] = {pid: v for pid, v in magasin.items() if pid in H['sortie']}
     # dernier prix connu (archive la plus récente) : point le plus frais de chaque courbe, entre deux relevés mensuels
     for k in range(1, 6):
-        date, P = prix_archive(aujourdhui - dt.timedelta(days=k), set(H['sortie']) | set(H['p']), jours=1)
+        try:
+            date, P = prix_archive(aujourdhui - dt.timedelta(days=k), set(H['sortie']) | set(H['p']), jours=1)
+        except requests.RequestException as e:
+            print(f'Dernier relevé refusé ({e})')
+            break
         if date:
             H['dernier'] = [date, P]
             print(f'Dernier relevé : {date} ({len(P)} prix)')
