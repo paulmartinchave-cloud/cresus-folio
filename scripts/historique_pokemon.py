@@ -13,6 +13,10 @@ dans "lancement" : { "<productId>": ["AAAA-MM-JJ", prix] } (une archive par date
 "magasin" : { "<productId>": prix } donne le prix en magasin estimé en France (€) des produits sortis depuis février 2024,
 d'après le type de produit et le nombre de boosters indiqué dans sa description : la courbe du site part de ce prix.
 "dernier" : ["AAAA-MM-JJ", { "<productId>": prix }] donne le prix le plus récent (archive de la veille), pour avoir un point frais.
+"noms" : { "<productId>": ["nom TCGplayer", groupId] } et "groupes" : { "<groupId>": ["nom de l'extension", "AAAA-MM-JJ"] } permettent au site
+d'afficher les tendances de tout le marché (toutes extensions et dates confondues) sans recharger le catalogue.
+Les dates d'extension sont corrigées : TCGplayer donne parfois à de vieilles extensions la date d'une mise à jour récente ;
+les numéros d'extension croissant avec le temps, une date bien plus récente que celles des extensions créées juste après est remplacée.
 """
 import datetime as dt
 import json
@@ -200,14 +204,32 @@ def prix_magasin(nom, html, sortie):
     return round(u * mult, 2)
 
 
+def dates_groupes(groupes):
+    """Date de chaque extension, corrigée : une date de plus d'un an postérieure à la médiane des 10 extensions créées juste après
+    (numéros plus grands) est celle d'une mise à jour, pas d'une sortie ; on prend alors la plus ancienne des 5 suivantes."""
+    P = sorted((g for g in groupes if re.fullmatch(r'\d{4}-\d{2}-\d{2}', (g.get('publishedOn') or '')[:10])), key=lambda g: g['groupId'])
+    D = {g['groupId']: g['publishedOn'][:10] for g in P}
+    for i in range(len(P) - 1, -1, -1):
+        suiv = sorted(D[g['groupId']] for g in P[i + 1:i + 11])
+        if len(suiv) < 3:
+            continue
+        med = dt.date.fromisoformat(suiv[len(suiv) // 2])
+        if dt.date.fromisoformat(D[P[i]['groupId']]) > med + dt.timedelta(days=365):
+            D[P[i]['groupId']] = sorted(D[g['groupId']] for g in P[i + 1:i + 6])[0]
+    return D
+
+
 def produits_scelles():
     """Produits scellés Pokémon du catalogue actuel de TCGCSV :
     ({id: date de sortie 'AAAA-MM-JJ', ou '' si en précommande}, {id: prix magasin estimé},
-     {id: groupe dont vient la date, quand le produit n'a pas sa propre date de sortie})."""
+     {id: groupe dont vient la date, quand le produit n'a pas sa propre date de sortie},
+     {id: [nom, groupId]}, {groupId: [nom, date corrigée]})."""
     groupes = get(f'{BASE}/tcgplayer/{CATEGORIE}/groups').json()['results']
-    ids, magasin, groupe = {}, {}, {}
+    dates = dates_groupes(groupes)
+    ids, magasin, groupe, noms, infos = {}, {}, {}, {}, {}
     for g in groupes:
-        sortie_ext = (g.get('publishedOn') or '')[:10]
+        sortie_ext = dates.get(g['groupId'], (g.get('publishedOn') or '')[:10])
+        infos[str(g['groupId'])] = [g.get('name') or '', sortie_ext]
         r = get(f"{BASE}/tcgplayer/{CATEGORIE}/{g['groupId']}/products")
         if not r:
             continue
@@ -220,6 +242,7 @@ def produits_scelles():
                 continue
             pre = p.get('presaleInfo') or {}
             pid = str(p['productId'])
+            noms[pid] = [nom, g['groupId']]
             ids[pid] = '' if pre.get('isPresale') else ((pre.get('releasedOn') or '')[:10] or sortie_ext)
             if ids[pid] and not (pre.get('releasedOn') or '')[:10]:
                 groupe[pid] = g['groupId']
@@ -229,7 +252,7 @@ def produits_scelles():
                 if v:
                     magasin[pid] = v
         time.sleep(0.05)
-    return ids, magasin, groupe
+    return ids, magasin, groupe, noms, infos
 
 
 def dates_voulues(aujourdhui):
@@ -303,7 +326,7 @@ def main():
             print(f'Reprise des relevés effacés : {repris} prix')
     deja = {d[:7] for d in H['dates']}
     manquantes = [j for j in dates_voulues(aujourdhui) if j.isoformat()[:7] not in deja]
-    scelles, magasin, groupe = produits_scelles()
+    scelles, magasin, groupe, noms, infos = produits_scelles()
     print(f'{len(scelles)} produits scellés Pokémon ; mois à ajouter : {[j.isoformat()[:7] for j in manquantes]}')
     for jour in manquantes:
         date, P = prix_archive(jour, scelles)
@@ -367,6 +390,12 @@ def main():
             H['dernier'] = [date, P]
             print(f'Dernier relevé : {date} ({len(P)} prix)')
             break
+    # noms et extensions des produits suivis (marché complet sur le site)
+    suivis = set(H['p']) | set(H['sortie'])
+    H['noms'] = {pid: noms[pid] for pid in suivis if pid in noms}
+    utiles = {str(n[1]) for n in H['noms'].values()}
+    H['groupes'] = {gid: v for gid, v in infos.items() if gid in utiles}
+    print(f"Noms : {len(H['noms'])} produits, {len(H['groupes'])} extensions")
     H['maj'] = aujourdhui.isoformat()
     os.makedirs(os.path.dirname(SORTIE), exist_ok=True)
     with open(SORTIE, 'w', encoding='utf-8') as f:
